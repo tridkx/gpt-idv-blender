@@ -94,17 +94,30 @@ def xml(path):
 
 
 @functools.cache
+def previous_stream_caches():
+    """Keep the filenames used by verified jobs when decoded caches were cleaned."""
+    names=set()
+    for file in JOBS.glob("*.json"):
+        job=json.loads(file.read_bytes())
+        names.update(p["geometry"] for p in job["parts"] if p["geometry"].endswith("-streams.npz"))
+    return names
+
+
+@functools.cache
 def geometry(path):
     archive,rel=resource_location(path)
     digest=archive.digest(rel)
     dest = CACHE / (digest+".npz")
+    alternate = CACHE/(digest+"-streams.npz")
+    if not dest.exists() and alternate.name in previous_stream_caches():
+        dest=alternate
     if dest.exists():
         try:
             with np.load(dest,allow_pickle=False) as old:
                 if valid_weights(old["joints"],old["weights"],len(old["names"])):
                     return dest.name
         except (OSError,ValueError):pass
-        dest=CACHE/(digest+"-streams.npz")
+        dest=alternate
     if not dest.exists():
         _,raw=archive.get(rel)
         try:
