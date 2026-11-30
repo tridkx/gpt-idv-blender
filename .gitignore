@@ -1,0 +1,9 @@
+/*
+!/.gitignore
+!/README.md
+!/scripts/
+/scripts/*
+!/scripts/*.py
+!/docs/
+/docs/*
+!/docs/维护说明.md
