@@ -444,6 +444,74 @@ def add_head_attachment(job,body,root_index,variant,socket,path):
     if not matching:job["parts"].append(component)
 
 
+def add_missing_face_parts(job,row,root_index,variant):
+    """Restore face-action attachments the head-only pass leaves out.
+
+    ``face_info`` can name several models on one socket (for example head + face or
+    hair + fringe) or models on a hand, foot or spine socket.  The older pass only
+    handled unambiguous head-socket entries.  Add every still-missing attachment
+    here, choosing character bind space or the socket frame by geometry position.
+    """
+    body=job["parts"][root_index]
+    sockets=body["sockets"]
+    entries=set()
+    for item in str(row.get("face_info","")).split(";"):
+        number,sep,socket=item.strip().partition(",")
+        number=number.strip()
+        socket=socket.strip()
+        if not sep or not number.isdigit() or not socket:
+            continue
+        action=face_actions().get(int(number))
+        if not action:
+            continue
+        anchor=sockets.get(socket) or {}
+        if not anchor.get("BindingBone"):
+            continue
+        path=action["model_path"].replace("\\","/").removeprefix("res/")
+        entries.add((socket,path))
+    if not entries:
+        return
+    with np.load(CACHE/body["geometry"]) as geo:
+        names=geo["names"].tolist()
+        matrices=geo["matrix"]
+    for socket,path in sorted(entries):
+        anchor=sockets[socket]
+        bone=anchor["BindingBone"].replace(" ","_")
+        if bone not in names:
+            continue
+        rest=matrices[names.index(bone)].T
+        candidates=[p for p in job["parts"][root_index+1:]
+                    if p["parent"]==root_index and p["path"]==path]
+        if any(p.get("socket")==socket and (p.get("loading","4")=="4" or p.get("rest_visible"))
+               for p in candidates):
+            continue
+        try:
+            part=piece(path,"")
+            with np.load(CACHE/part["geometry"]) as geo:
+                verts=geo["position"]
+        except (KeyError,OSError,ValueError,ET.ParseError):
+            continue
+        if not len(verts):
+            continue
+        center=(verts.min(0)+verts.max(0))*.5
+        v=center*np.array(json.loads(anchor.get("LocalScale") or "[1,1,1]"))
+        x,y,z,w=json.loads(anchor.get("LocalRotation") or "[0,0,0,1]")
+        axis=np.array([x,y,z])
+        rotated=v+2*np.cross(axis,np.cross(axis,v)+w*v)
+        offset=np.array(json.loads(anchor.get("LocalPosition") or "[0,0,0]"))
+        local_distance=float(np.linalg.norm(rest[:3,:3]@(rotated+offset)))
+        bind_distance=float(np.linalg.norm(center-rest[:3,3]))
+        matching=[p for p in candidates if p.get("variant")==(variant or None)]
+        component=matching[0] if matching else dict(part,field="face_info",parent=root_index)
+        component.update(socket=socket,rest_visible=True,
+                         character_bind_space=bool(bind_distance<local_distance),
+                         socket_rest=rest.tolist())
+        if variant:
+            component["variant"]=variant
+        if not matching:
+            job["parts"].append(component)
+
+
 def add_configured_parts(job,row,variant=""):
     root_index=-1
     for path,field in requirements(row).items():
@@ -472,6 +540,7 @@ def add_configured_parts(job,row,variant=""):
         return
     if job["id"] not in {"13505","13506","13507","13508"}:
         add_head_parts(job,row,root_index,variant)
+        add_missing_face_parts(job,row,root_index,variant)
         return
     body=job["parts"][root_index]
     for entry in str(row.get("face_info","")).split(";"):
